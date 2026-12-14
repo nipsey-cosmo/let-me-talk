@@ -1,0 +1,6 @@
+faster-whisper
+starlette
+uvicorn[standard]
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+httpx  # tests only (starlette TestClient)

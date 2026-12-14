@@ -1,0 +1,243 @@
+"""Run:  .venv\\Scripts\\python -m unittest -v
+
+The first tests stub the speech model and the keyboard, so they need no GPU and type nothing.
+The last one runs the real model on sample.wav; set LET_ME_TALK_E2E=1 to enable it.
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+import wave
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+import server
+
+OK = {"origin": f"http://127.0.0.1:{server.PORT}"}
+SECOND = np.zeros(server.RATE, np.int16).tobytes()  # one second of 16 kHz audio
+BACK, ENTER = server.VK_BACK, server.VK_RETURN
+
+
+class FakeKeyboard(unittest.TestCase):
+    """Replaces the keyboard and the focused window. `self.keys` records every keystroke request."""
+
+    def setUp(self):
+        self.keys = []
+        self.window = 1  # change it to simulate a focus change on the PC
+        fakes = {
+            # Like the real ones, they send nothing for empty text or zero presses.
+            "type_text": lambda text: text and self.keys.append(text),
+            "press_key": lambda vk, times=1: times > 0 and self.keys.append((vk, times)),
+            "foreground": lambda: self.window,
+            "ENTER_DELAY": 0,
+            "draft": "",
+            "draft_window": None,
+        }
+        for name, fake in fakes.items():
+            p = patch.object(server, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+
+class ProtocolTest(FakeKeyboard):
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(server.app)  # no `with`: the model is not loaded
+        self.heard = ["hello world"]  # what the fake model returns, in order; the last one repeats
+        p = patch.object(server, "transcribe", lambda audio: self.heard.pop(0) if len(self.heard) > 1 else self.heard[0])
+        p.start()
+        self.addCleanup(p.stop)
+
+    @contextmanager
+    def phone(self, headers=OK):
+        with self.client.websocket_connect("/ws", headers=headers) as ws:
+            self.hello = ws.receive_json()
+            yield ws
+
+    def say(self, ws, *chunks, rate=server.RATE, enter=False):
+        ws.send_json({"type": "start", "rate": rate})
+        for chunk in chunks or (SECOND,):
+            ws.send_bytes(chunk)
+        ws.send_json({"type": "stop", "enter": enter})
+        return ws.receive_json()
+
+    def ask(self, ws, **message):
+        ws.send_json(message)
+        return ws.receive_json()
+
+    # --- dictation ---
+
+    def test_speech_is_typed_and_becomes_the_draft(self):
+        self.heard = ["hello world", "again"]
+        with self.phone() as ws:
+            self.assertEqual(self.hello, {"type": "draft", "draft": ""})
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "hello world ", "note": None})
+            self.assertEqual(self.say(ws)["draft"], "hello world again ")
+        self.assertEqual(self.keys, ["hello world ", "again "])
+
+    def test_enter_toggle_submits_and_empties_the_draft(self):
+        with self.phone() as ws:
+            self.assertEqual(self.say(ws, enter=True)["draft"], "")
+        self.assertEqual(self.keys, ["hello world", (ENTER, 1)])  # no trailing space before Enter
+
+    def test_audio_length_reaches_the_model(self):
+        seen = []
+        with patch.object(server, "transcribe", lambda audio: seen.append(len(audio)) or "x"):
+            with self.phone() as ws:
+                self.say(ws, SECOND, SECOND)
+                self.say(ws, SECOND)  # the buffer was reset
+                self.say(ws, np.zeros(48000, np.int16).tobytes(), rate=48000)  # resampled to 16 kHz
+                ws.send_bytes(SECOND)  # audio outside a hold is ignored
+                self.say(ws, SECOND)
+        self.assertEqual(seen, [32000, 16000, 16000, 16000])
+
+    def test_accidental_tap_and_silence_type_nothing(self):
+        self.heard = [""]
+        with self.phone() as ws:
+            self.assertEqual(self.say(ws, SECOND[:3200])["note"], "Nothing heard")
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "", "note": "Nothing heard"})
+        self.assertEqual(self.keys, [])
+
+    # --- Enter, Clear, edit ---
+
+    def test_enter_button_presses_enter_and_starts_a_new_draft(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.assertEqual(self.ask(ws, type="enter")["draft"], "")
+            self.assertEqual(self.say(ws)["draft"], "hello world ")
+        self.assertEqual(self.keys, ["hello world ", (ENTER, 1), "hello world "])
+
+    def test_clear_backspaces_exactly_what_was_typed(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.assertEqual(self.ask(ws, type="clear")["draft"], "")
+            self.assertEqual(self.ask(ws, type="clear")["draft"], "")  # nothing left: no keys
+        self.assertEqual(self.keys, ["hello world ", (BACK, 12)])
+
+    def test_edit_retypes_only_the_changed_tail(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.assertEqual(self.ask(ws, type="edit", text="hello there")["draft"], "hello there")
+            # The edit removed the trailing space, so the next utterance brings its own.
+            self.assertEqual(self.say(ws)["draft"], "hello there hello world ")
+        self.assertEqual(self.keys, ["hello world ", (BACK, 6), "there", " hello world "])
+
+    def test_edit_turns_control_characters_into_spaces(self):
+        with self.phone() as ws:
+            self.assertEqual(self.ask(ws, type="edit", text="a\nb\tc")["draft"], "a b c")
+
+    def test_focus_change_protects_the_other_window(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.window = 2
+            reply = self.ask(ws, type="edit", text="changed")
+            self.assertEqual((reply["type"], reply["draft"]), ("error", "hello world "))
+            reply = self.ask(ws, type="clear")  # forgets the draft, deletes nothing
+            self.assertEqual(reply["draft"], "")
+            self.assertIn("left alone", reply["note"])
+        self.assertEqual(self.keys, ["hello world "])
+
+    def test_speech_after_a_focus_change_starts_a_new_draft(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.window = 2
+            self.assertEqual(self.say(ws)["draft"], "hello world ")
+            self.assertEqual(self.ask(ws, type="clear")["draft"], "")
+        self.assertEqual(self.keys, ["hello world ", "hello world ", (BACK, 12)])
+
+    def test_draft_survives_a_reconnect(self):
+        with self.phone() as ws:
+            self.say(ws)
+        with self.phone():
+            self.assertEqual(self.hello["draft"], "hello world ")
+
+    # --- failures and the trust boundary ---
+
+    def test_keyboard_failure_is_reported_and_connection_survives(self):
+        with patch.object(server, "type_text", side_effect=OSError("locked")):
+            with self.phone() as ws:
+                self.assertEqual(self.say(ws), {"type": "error", "error": "locked", "draft": ""})
+                self.assertEqual(self.say(ws)["type"], "error")
+
+    def test_foreign_origins_are_refused(self):
+        # A page on another site, a look-alike ts.net host, and a client with no Origin.
+        with patch.object(server, "tailscale_origin", lambda: "https://pc.tail1234.ts.net"):
+            for headers in ({"origin": "https://evil.example"}, {"origin": "https://evil.tail9999.ts.net"}, {}):
+                with self.assertRaises(WebSocketDisconnect):
+                    with self.client.websocket_connect("/ws", headers=headers):
+                        pass
+            with self.phone({"origin": "https://pc.tail1234.ts.net"}) as ws:
+                self.assertEqual(self.ask(ws, type="enter")["type"], "draft")
+        self.assertEqual(self.keys, [(ENTER, 1)])
+
+    def test_bad_messages_close_the_connection(self):
+        too_long = '{"type": "edit", "text": "%s"}' % ("x" * (server.MAX_EDIT + 1))
+        for bad in ("not json", '{"type": "start", "rate": 5}', '{"type": "start", "rate": "x"}', "[]",
+                    '{"type": "edit"}', '{"type": "edit", "text": 5}', too_long):
+            with self.phone() as ws:
+                ws.send_text(bad)
+                with self.assertRaises(WebSocketDisconnect):
+                    ws.receive_json()
+        self.assertEqual(self.keys, [])
+
+    def test_page_is_served(self):
+        self.assertIn("Hold to talk", self.client.get("/").text)
+
+
+class UpdateTest(unittest.TestCase):
+    def test_pull_update_takes_new_commits_and_nothing_else(self):
+        def git(cwd, *args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                           cwd=cwd, check=True, capture_output=True)
+
+        def publish(text):
+            (origin / "a.txt").write_text(text)
+            git(origin, "add", ".")
+            git(origin, "commit", "-qm", text)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            origin, clone = Path(tmp, "origin"), Path(tmp, "clone")
+            origin.mkdir()
+            git(origin, "init", "-q", "-b", "main")
+            publish("one")
+            git(tmp, "clone", "-q", str(origin), str(clone))
+            with patch.object(server, "HERE", clone):
+                self.assertFalse(server.pull_update())  # nothing new
+                publish("two")
+                self.assertTrue(server.pull_update())
+                self.assertEqual((clone / "a.txt").read_text(), "two")
+                self.assertFalse(server.pull_update())
+                # A local edit in the way: no update, and the edit survives.
+                (clone / "a.txt").write_text("mine")
+                publish("three")
+                self.assertFalse(server.pull_update())
+                self.assertEqual((clone / "a.txt").read_text(), "mine")
+            with patch.object(server, "HERE", Path(tmp)):  # not a git repo
+                self.assertFalse(server.pull_update())
+
+
+@unittest.skipUnless(os.environ.get("LET_ME_TALK_E2E"), "set LET_ME_TALK_E2E=1 to run the real model")
+class RealModelTest(FakeKeyboard):
+    def test_sample_wav_reaches_the_keyboard(self):
+        with wave.open(str(Path(__file__).parent / "sample.wav")) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()), (16000, 1, 2))
+            pcm = w.readframes(w.getnframes())
+        with TestClient(server.app) as client:  # `with` loads the model
+            with client.websocket_connect("/ws", headers=OK) as ws:
+                ws.receive_json()
+                ws.send_json({"type": "start", "rate": 16000})
+                ws.send_bytes(pcm)
+                ws.send_json({"type": "stop"})
+                draft = ws.receive_json()["draft"]
+        self.assertIn("refactor", draft.lower())
+        self.assertIn("postgres", draft.lower())
+        self.assertEqual(self.keys, [draft])
+
+
+if __name__ == "__main__":
+    unittest.main()
