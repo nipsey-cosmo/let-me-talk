@@ -37,6 +37,7 @@ class FakeKeyboard(unittest.TestCase):
             "ENTER_DELAY": 0,
             "draft": "",
             "draft_window": None,
+            "last": "",
         }
         for name, fake in fakes.items():
             p = patch.object(server, name, fake)
@@ -155,6 +156,23 @@ class ProtocolTest(FakeKeyboard):
             self.say(ws)
         with self.phone():
             self.assertEqual(self.hello["draft"], "hello world ")
+
+    def test_resend_types_the_last_text_again_in_the_new_window(self):
+        with self.phone() as ws:
+            self.assertEqual(self.ask(ws, type="resend")["note"], "Nothing to resend")
+            self.say(ws, enter=True)  # went to a window with no text box; the draft is gone
+            self.window = 2  # the user clicks into the right window
+            self.assertEqual(self.ask(ws, type="resend")["draft"], "hello world ")
+            self.assertEqual(self.ask(ws, type="resend", enter=True)["draft"], "")
+        self.assertEqual(self.keys, ["hello world", (ENTER, 1), "hello world ", "hello world", (ENTER, 1)])
+
+    def test_resend_works_after_typing_failed(self):
+        with patch.object(server, "type_text", side_effect=OSError("locked")):
+            with self.phone() as ws:
+                self.assertEqual(self.say(ws)["type"], "error")
+        with self.phone() as ws:
+            self.assertEqual(self.ask(ws, type="resend")["draft"], "hello world ")
+        self.assertEqual(self.keys, ["hello world "])
 
     # --- failures and the trust boundary ---
 
