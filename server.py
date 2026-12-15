@@ -146,6 +146,14 @@ def foreground() -> int:
 
 draft = ""
 draft_window = None
+last = ""  # the last thing heard, kept after Enter or a focus change so Resend can type it again
+
+
+def resend(enter: bool):
+    """Type the last transcription again, e.g. after it went to a window with no text box."""
+    if not last:
+        return "Nothing to resend"
+    add_to_draft(last, enter)
 
 
 def add_to_draft(text: str, enter: bool):
@@ -230,6 +238,8 @@ def handle(pcm: bytes, rate: int, enter: bool):
     print(f"{len(audio) / RATE:.1f}s of audio -> {len(text)} chars in {time.perf_counter() - started:.2f}s")
     if not text:
         return "Nothing heard"
+    global last
+    last = text  # before typing: if typing fails, Resend still has it
     add_to_draft(text, enter)
 
 
@@ -280,6 +290,8 @@ async def ws_endpoint(ws: WebSocket):
             await run(handle, bytes(buf), rate, cmd.get("enter") is True)
         elif kind == "enter":
             await run(press_enter)
+        elif kind == "resend":
+            await run(resend, cmd.get("enter") is True)
         elif kind == "clear":
             await run(replace_draft, "")
         elif kind == "edit":
