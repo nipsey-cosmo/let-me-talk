@@ -83,8 +83,8 @@
   .actions button:disabled { opacity: 0.35; }
   .actions button:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
   #send-enter { background: var(--text); border-color: var(--text); color: var(--bg); }
-  #resend { flex: none; width: 52px; display: grid; place-items: center; padding: 0; }
-  #resend svg { width: 22px; height: 22px; }
+  #undo, #resend { flex: none; width: 52px; display: grid; place-items: center; padding: 0; }
+  #undo svg, #resend svg { width: 22px; height: 22px; }
 
   label { display: flex; align-items: center; gap: 12px; padding: 12px 4px; color: var(--muted); }
   #enter { width: 24px; height: 24px; margin: 0; accent-color: var(--text); }
@@ -102,6 +102,12 @@
   <textarea id="draft" rows="3" aria-label="Text typed on the PC" placeholder="Your words appear here. Tap them to edit." enterkeyhint="done" spellcheck="false"></textarea>
   <div class="actions">
     <button id="clear" type="button" disabled>Clear</button>
+    <button id="undo" type="button" aria-label="Back: undo the last change" title="Back" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 14 4 9l5-5"></path>
+        <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path>
+      </svg>
+    </button>
     <button id="resend" type="button" aria-label="Type the last text again" title="Resend" disabled>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M20 4v6h-6"></path>
@@ -130,6 +136,7 @@ const draftEl = document.getElementById('draft');
 const clearBtn = document.getElementById('clear');
 const enterBtn = document.getElementById('send-enter');
 const resendBtn = document.getElementById('resend');
+const undoBtn = document.getElementById('undo');
 const enterBox = document.getElementById('enter');
 
 let ws, ctx, state, sending = false, lastChunk = null, lastChunkAt = 0;
@@ -140,7 +147,7 @@ function setState(s, message) {
   document.body.dataset.state = s;
   statusEl.textContent = message || LABELS[s];
   // Off while recording or transcribing: an early Enter would arrive before the text.
-  clearBtn.disabled = enterBtn.disabled = resendBtn.disabled = !(s === 'idle' || s === 'setup');
+  clearBtn.disabled = enterBtn.disabled = resendBtn.disabled = undoBtn.disabled = !(s === 'idle' || s === 'setup');
 }
 const send = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 const ready = () => (ctx ? 'idle' : 'setup');
@@ -253,6 +260,7 @@ draftEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventD
 // iOS does not move focus to a tapped button, so the handlers blur the draft themselves.
 clearBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); send({ type: 'clear' }); });
 enterBtn.addEventListener('click', () => { draftEl.blur(); send({ type: 'enter' }); });
+undoBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); send({ type: 'undo' }); });
 // For text that went to a window with no text box: click the right place on the PC, then tap this.
 resendBtn.addEventListener('click', () => { draftEl.blur(); send({ type: 'resend', enter: enterBox.checked }); });
 

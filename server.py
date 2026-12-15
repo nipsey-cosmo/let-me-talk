@@ -147,6 +147,23 @@ def foreground() -> int:
 draft = ""
 draft_window = None
 last = ""  # the last thing heard, kept after Enter or a focus change so Resend can type it again
+history = []  # earlier drafts, newest last, for Back. Emptied with the draft on Enter or a focus change.
+UNDO_STEPS = 3
+
+
+def save_step():
+    history.append(draft)
+    del history[:-UNDO_STEPS]
+
+
+def undo():
+    """Put the draft back to what it was before the last utterance, Clear or edit."""
+    if not history:
+        return "Nothing to undo"
+    note = replace_draft(history[-1], save=False)
+    if history:  # a focus change inside replace_draft can empty it
+        history.pop()
+    return note
 
 
 def resend(enter: bool):
@@ -160,6 +177,7 @@ def add_to_draft(text: str, enter: bool):
     global draft, draft_window
     if draft_window != foreground():
         draft = ""  # the earlier text sits in another window: leave it there
+        history.clear()
     if draft and not draft[-1].isspace():
         text = " " + text  # an edit removed the trailing space
     if enter:
@@ -167,20 +185,25 @@ def add_to_draft(text: str, enter: bool):
         time.sleep(ENTER_DELAY)
         press_key(VK_RETURN)
         draft = ""
+        history.clear()  # submitted text cannot be taken back
     else:
+        save_step()
         type_text(text + " ")  # the space lets the next utterance continue the line
         draft += text + " "
     draft_window = foreground()
 
 
-def replace_draft(new: str):
+def replace_draft(new: str, save=True):
     """Turn the typed draft into `new` with the fewest keystrokes. Clear is replace_draft("")."""
     global draft, draft_window
     if draft and draft_window != foreground():
         if new:
             raise OSError("The PC focus moved to another window. Click back into it, then edit.")
         draft = ""  # Clear cannot delete text in a window that lost focus, so it only forgets it
+        history.clear()
         return "The PC focus moved, so the text there was left alone"
+    if save and new != draft:
+        save_step()
     keep = len(os.path.commonprefix([draft, new]))
     # ponytail: one Backspace per code point. A multi-part emoji can need more; count graphemes if that matters.
     press_key(VK_BACK, len(draft) - keep)
@@ -193,6 +216,7 @@ def press_enter():
     global draft
     press_key(VK_RETURN)
     draft = ""
+    history.clear()
 
 
 # --- web ---------------------------------------------------------------------
@@ -292,6 +316,8 @@ async def ws_endpoint(ws: WebSocket):
             await run(press_enter)
         elif kind == "resend":
             await run(resend, cmd.get("enter") is True)
+        elif kind == "undo":
+            await run(undo)
         elif kind == "clear":
             await run(replace_draft, "")
         elif kind == "edit":

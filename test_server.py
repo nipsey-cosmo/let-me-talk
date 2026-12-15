@@ -38,6 +38,7 @@ class FakeKeyboard(unittest.TestCase):
             "draft": "",
             "draft_window": None,
             "last": "",
+            "history": [],
         }
         for name, fake in fakes.items():
             p = patch.object(server, name, fake)
@@ -173,6 +174,43 @@ class ProtocolTest(FakeKeyboard):
         with self.phone() as ws:
             self.assertEqual(self.ask(ws, type="resend")["draft"], "hello world ")
         self.assertEqual(self.keys, ["hello world "])
+
+    def test_back_restores_a_clear_then_steps_back_through_utterances(self):
+        self.heard = ["one", "two"]
+        with self.phone() as ws:
+            self.say(ws)
+            self.say(ws)
+            self.assertEqual(self.ask(ws, type="clear")["draft"], "")
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "one two ")  # the cleared text comes back
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "one ")  # then the last utterance goes
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "")
+            self.assertEqual(self.ask(ws, type="undo")["note"], "Nothing to undo")
+        self.assertEqual(self.keys, ["one ", "two ", (BACK, 8), "one two ", (BACK, 4), (BACK, 4)])
+
+    def test_back_restores_an_edit(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.ask(ws, type="edit", text="hello there")
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "hello world ")
+
+    def test_back_keeps_only_the_last_steps(self):
+        self.heard = ["a", "b", "c", "d", "e"]
+        with self.phone() as ws:
+            for _ in self.heard[:]:
+                self.say(ws)
+            drafts = [self.ask(ws, type="undo")["draft"] for _ in range(server.UNDO_STEPS + 1)]
+        self.assertEqual(drafts, ["a b c d ", "a b c ", "a b ", "a b "])  # the 4th step was dropped
+
+    def test_enter_and_focus_change_end_the_back_steps(self):
+        with self.phone() as ws:
+            self.say(ws)
+            self.ask(ws, type="enter")
+            self.assertEqual(self.ask(ws, type="undo")["note"], "Nothing to undo")
+            self.say(ws)
+            self.window = 2  # the text is in another window now: Back must not touch it
+            self.assertEqual(self.ask(ws, type="undo")["note"], "The PC focus moved, so the text there was left alone")
+            self.assertEqual(self.ask(ws, type="undo")["note"], "Nothing to undo")
+        self.assertEqual(self.keys, ["hello world ", (ENTER, 1), "hello world "])
 
     # --- failures and the trust boundary ---
 
