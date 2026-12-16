@@ -77,8 +77,8 @@ class ProtocolTest(FakeKeyboard):
     def test_speech_is_typed_and_becomes_the_draft(self):
         self.heard = ["hello world", "again"]
         with self.phone() as ws:
-            self.assertEqual(self.hello, {"type": "draft", "draft": ""})
-            self.assertEqual(self.say(ws), {"type": "draft", "draft": "hello world ", "note": None})
+            self.assertEqual(self.hello, {"type": "draft", "draft": "", "undo": False})
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "hello world ", "undo": True, "note": None})
             self.assertEqual(self.say(ws)["draft"], "hello world again ")
         self.assertEqual(self.keys, ["hello world ", "again "])
 
@@ -102,7 +102,7 @@ class ProtocolTest(FakeKeyboard):
         self.heard = [""]
         with self.phone() as ws:
             self.assertEqual(self.say(ws, SECOND[:3200])["note"], "Nothing heard")
-            self.assertEqual(self.say(ws), {"type": "draft", "draft": "", "note": "Nothing heard"})
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "", "undo": False, "note": "Nothing heard"})
         self.assertEqual(self.keys, [])
 
     # --- Enter, Clear, edit ---
@@ -214,10 +214,19 @@ class ProtocolTest(FakeKeyboard):
 
     # --- failures and the trust boundary ---
 
+    def test_phone_is_told_when_undo_has_a_step(self):
+        with self.phone() as ws:
+            self.assertTrue(self.say(ws)["undo"])
+            self.assertFalse(self.ask(ws, type="undo")["undo"])
+            self.assertTrue(self.say(ws)["undo"])
+        with self.phone() as ws:
+            self.assertTrue(self.hello["undo"])  # still there after a reconnect
+            self.assertFalse(self.ask(ws, type="enter")["undo"])
+
     def test_keyboard_failure_is_reported_and_connection_survives(self):
         with patch.object(server, "type_text", side_effect=OSError("locked")):
             with self.phone() as ws:
-                self.assertEqual(self.say(ws), {"type": "error", "error": "locked", "draft": ""})
+                self.assertEqual(self.say(ws), {"type": "error", "error": "locked", "draft": "", "undo": False})
                 self.assertEqual(self.say(ws)["type"], "error")
 
     def test_foreign_origins_are_refused(self):
@@ -243,6 +252,7 @@ class ProtocolTest(FakeKeyboard):
 
     def test_page_is_served(self):
         self.assertIn("Hold to talk", self.client.get("/").text)
+        self.assertEqual(self.client.get("/fonts/hanken-grotesk-latin.woff2").content[:4], b"wOF2")
 
 
 class UpdateTest(unittest.TestCase):
