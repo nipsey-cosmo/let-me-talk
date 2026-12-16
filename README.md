@@ -1,6 +1,6 @@
 # let-me-talk
 
-Hold a button on your phone, talk, let go. The text is typed at the cursor on your PC.
+Tap or hold a button on your phone and talk. The text is typed at the cursor on your PC.
 
 I use it to talk to coding agents in a terminal, but it types into any window that has focus.
 
@@ -28,17 +28,18 @@ tailscale serve --bg 8765
 
 `--install` starts the app and adds it to your logon. It runs as `let-me-talk.exe`, so you can find it in Task Manager. The first start downloads the model (about 1.6 GB).
 
-Then open `https://<your-pc>.<your-tailnet>.ts.net` on the phone. Tap once to turn on the mic, then hold to talk. Add the page to your home screen so it opens full screen.
+Then open `https://<your-pc>.<your-tailnet>.ts.net` on the phone. Tap once to turn on the mic, then tap or hold to talk. Add the page to your home screen so it opens full screen.
 
 ## Using it
 
-- Hold the mic button, talk, let go. The text appears on the PC and on the phone.
+- Hold the mic button, talk, let go. Or tap it, talk, tap it again. The text appears on the PC and on the phone.
+- A recording stops by itself after 5 minutes, or when you leave the page. What you said until then is typed.
 - **Enter** presses Enter on the PC.
 - **Clear** deletes what you dictated since the last Enter.
 - **Back** (the hooked arrow) undoes the last utterance, Clear or edit, up to 3 steps. Enter or a focus change on the PC ends the steps.
 - **Resend** (the arrow) types the last thing you said again. If it went to a window with no text box, click the right place on the PC, then tap it.
 - Tap the text to edit it. The PC retypes only the part you changed.
-- "Press Enter after the text" sends each prompt as soon as you let go.
+- "Press Enter after the text" sends each prompt as soon as you let go or tap to stop.
 - The screen stays on while the page is open.
 
 ## Hotwords
@@ -81,8 +82,8 @@ The first line stops it until the next logon. The second line drops it from your
 
 ```powershell
 .venv\Scripts\python server.py --once       # one run with a console, no restart loop
-.venv\Scripts\python -m unittest -v         # no GPU needed, types nothing
+.venv\Scripts\python -m unittest -v         # no GPU needed, types nothing; the mic button test needs Node
 $env:LET_ME_TALK_E2E = 1; .venv\Scripts\python -m unittest -v   # also runs the real model on sample.wav
 ```
 
-The settings are constants at the top of `server.py` (model, language, port) and at the top of the script in `index.html` (`TAIL_MS`, `PREROLL_MS`). With no console, the log goes to `server.log`.
+The settings are constants at the top of `server.py` (model, language, port) and at the top of the script in `index.html` (`TAIL_MS`, `PREROLL_MS`, `TAP_MS`). With no console, the log goes to `server.log`.
