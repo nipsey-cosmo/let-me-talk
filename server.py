@@ -32,8 +32,8 @@ PORT = 8765
 RATE = 16000  # what Whisper wants
 MODEL = "large-v3-turbo"
 LANGUAGE = "en"  # fixed language skips detection: faster, and no wrong guesses on short clips
-MAX_SECONDS = 300  # cap on one hold
-MIN_SECONDS = 0.3  # shorter than this is an accidental tap
+MAX_SECONDS = 300  # cap on one recording; same as MAX_MS in index.html
+MIN_SECONDS = 0.3  # shorter than this has no word in it
 MAX_EDIT = 5000  # characters in one edit from the phone
 ENTER_DELAY = 0.15  # terminals read a fast burst as a paste; Enter inside it becomes a newline, not submit
 UPDATE_CHECK = 300  # seconds between looks at the git remote, with --auto-update
@@ -248,7 +248,7 @@ def origin_allowed(origin) -> bool:
 
 
 def handle(pcm: bytes, rate: int, enter: bool):
-    """Transcribe one hold and type it. Returns a note for the phone, or None."""
+    """Transcribe one recording and type it. Returns a note for the phone, or None."""
     audio = np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
     if rate != RATE:
         # ponytail: linear resample with no low-pass filter. Only browsers that refuse a

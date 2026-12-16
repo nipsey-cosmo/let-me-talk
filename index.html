@@ -92,7 +92,7 @@
 </head>
 <body data-state="offline">
 <main>
-  <button id="mic" type="button" aria-label="Hold to talk">
+  <button id="mic" type="button" aria-label="Tap or hold to talk">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="9" y="2.5" width="6" height="12" rx="3"></rect>
       <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4M8.5 21.5h7"></path>
@@ -122,10 +122,12 @@
 <script>
 const TAIL_MS = 250;      // keep recording briefly after release: people let go before the last word ends
 const PREROLL_MS = 300;   // a chunk older than this is not sent as pre-roll
+const TAP_MS = 300;       // a press shorter than this is a tap: recording goes on until the next tap
+const MAX_MS = 300000;    // a forgotten tap stops here; the PC keeps no more audio than this (MAX_SECONDS)
 
 const LABELS = {
   setup: 'Tap to turn on the mic',
-  idle: 'Hold to talk',
+  idle: 'Tap or hold to talk',
   recording: 'Listening',
   busy: 'Transcribing',
   offline: 'No connection to the PC',
@@ -140,6 +142,8 @@ const undoBtn = document.getElementById('undo');
 const enterBox = document.getElementById('enter');
 
 let ws, ctx, state, sending = false, lastChunk = null, lastChunkAt = 0;
+let pressAt = 0;      // when the press that started this recording landed; 0 once it ended
+let capTimer;
 let sentDraft = '';   // the draft as the PC last reported it
 
 function setState(s, message) {
@@ -207,12 +211,13 @@ async function enableMic() {
   // The phone ends the track when it takes the mic away (a call, or a long time in the background).
   stream.getAudioTracks()[0].onended = () => {
     c.close(); ctx = null; sending = false;
-    if (state !== 'offline') setState('setup');
+    if (state === 'recording') stop();   // type what was said so far
+    else if (state !== 'offline') setState('setup');
   };
   ctx = c;
 }
 
-// --- hold to talk ---
+// --- tap or hold to talk: a tap records until the next tap, a hold records until you let go ---
 function press() {
   keepAwake();
   draftEl.blur();   // commits an open edit before the new audio
@@ -224,17 +229,31 @@ function press() {
     );
     return;
   }
+  if (state === 'recording' && !pressAt) return stop();   // the second tap
   if (state !== 'idle') return;
+  pressAt = performance.now();
   ctx.resume();
   ws.send(JSON.stringify({ type: 'start', rate: ctx.sampleRate }));
   if (lastChunk && performance.now() - lastChunkAt < PREROLL_MS) ws.send(lastChunk);
   sending = true;
+  clearTimeout(capTimer);
+  capTimer = setTimeout(stop, MAX_MS);
   setState('recording');
   navigator.vibrate?.(15);
 }
 
 function release() {
+  if (!pressAt) return;
+  const tap = performance.now() - pressAt < TAP_MS;
+  pressAt = 0;
+  if (!tap) stop();
+  else if (state === 'recording') setState('recording', 'Listening. Tap to stop');
+}
+
+function stop() {
+  pressAt = 0;
   if (state !== 'recording') return;
+  clearTimeout(capTimer);
   setState('busy');
   const enter = enterBox.checked;
   setTimeout(() => {
@@ -244,7 +263,9 @@ function release() {
 }
 
 mic.addEventListener('pointerdown', (e) => { e.preventDefault(); mic.setPointerCapture(e.pointerId); press(); });
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) mic.addEventListener(type, release);
+mic.addEventListener('pointerup', release);
+// The phone took the finger away: that is never a tap. After a normal pointerup, pressAt is already 0.
+for (const type of ['pointercancel', 'lostpointercapture']) mic.addEventListener(type, () => { if (pressAt) stop(); });
 mic.addEventListener('contextmenu', (e) => e.preventDefault());
 mic.addEventListener('keydown', (e) => {
   if (e.key !== ' ' && e.key !== 'Enter') return;
@@ -252,7 +273,7 @@ mic.addEventListener('keydown', (e) => {
   if (!e.repeat) press();
 });
 mic.addEventListener('keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); release(); } });
-window.addEventListener('blur', release);
+window.addEventListener('blur', stop);   // never leave the mic recording behind another app
 
 // --- the draft: tap to edit; the PC retypes only the part that changed ---
 draftEl.addEventListener('blur', () => { if (draftEl.value !== sentDraft) send({ type: 'edit', text: draftEl.value }); });

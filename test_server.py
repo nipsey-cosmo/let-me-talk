@@ -4,6 +4,7 @@ The first tests stub the speech model and the keyboard, so they need no GPU and 
 The last one runs the real model on sample.wav; set LET_ME_TALK_E2E=1 to enable it.
 """
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -242,7 +243,62 @@ class ProtocolTest(FakeKeyboard):
         self.assertEqual(self.keys, [])
 
     def test_page_is_served(self):
-        self.assertIn("Hold to talk", self.client.get("/").text)
+        self.assertIn("Tap or hold to talk", self.client.get("/").text)
+
+
+# Runs the page's own script with a fake page, clock and PC connection.
+MIC_BUTTON_TEST = r"""
+const assert = require('node:assert');
+const src = require('node:fs').readFileSync('index.html', 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+
+function page() {
+  let now = 1000, cap;
+  const sent = [], els = {};
+  const el = () => ({ on: {}, dataset: {}, value: '', blur() {}, setPointerCapture() {},
+    addEventListener(type, fn) { this.on[type] = fn; } });
+  const win = el();
+  const doc = { ...el(), body: el(), getElementById: (id) => (els[id] ??= el()) };
+  class WS { constructor() { this.readyState = 1; } send(m) { sent.push(JSON.parse(m).type); } }
+  const timer = (fn, ms) => { if (ms > 1000) cap = fn; else fn(); };   // the tail runs at once
+  const fakes = { document: doc, window: win, navigator: {}, WebSocket: WS, location: {}, performance: { now: () => now },
+    localStorage: { getItem() {}, setItem() {} }, setTimeout: timer, clearTimeout() { cap = null; } };
+  const reply = new Function(...Object.keys(fakes), src +
+    ";ctx = { resume() {}, sampleRate: 16000 }; ws.onopen(); return () => ws.onmessage({ data: '{\"draft\":\"\"}' });")(...Object.values(fakes));
+  const fire = (type) => els.mic.on[type]({ preventDefault() {}, pointerId: 1, key: ' ' });
+  return { sent, reply, fire, win, status: () => els.status.textContent, cap: () => cap(),
+    down: () => fire('pointerdown'), wait: (ms) => { now += ms; },
+    up: () => { fire('pointerup'); fire('lostpointercapture'); } };   // browsers send both
+}
+const take = ['start', 'stop'];
+let p;
+
+p = page(); p.down(); p.wait(300); p.up();                       // a hold ends on release
+assert.deepEqual(p.sent, take);
+
+p = page(); p.down(); p.wait(299); p.up();                       // a tap goes on
+assert.deepEqual(p.sent, ['start']);
+assert.equal(p.status(), 'Listening. Tap to stop');
+p.wait(9000); p.down(); assert.deepEqual(p.sent, take);          // the second tap ends it
+p.reply(); p.wait(900); p.up(); assert.deepEqual(p.sent, take);  // its release does nothing
+p.down(); p.wait(300); p.up();                                   // and the button works again
+assert.deepEqual(p.sent, [...take, ...take]);
+
+p = page(); p.fire('keydown'); p.fire('keyup'); p.fire('keydown'); p.fire('keyup');
+assert.deepEqual(p.sent, take);
+
+p = page(); p.down(); p.down(); assert.deepEqual(p.sent, ['start']);            // a second finger during a hold
+p = page(); p.down(); p.fire('pointercancel'); assert.deepEqual(p.sent, take);  // a lost finger is not a tap
+p = page(); p.down(); p.up(); p.win.on.blur(); assert.deepEqual(p.sent, take);  // the user left the page
+p = page(); p.down(); p.up(); p.cap(); assert.deepEqual(p.sent, take);          // a forgotten tap
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "needs Node")
+class MicButtonTest(unittest.TestCase):
+    def test_tap_and_hold(self):
+        run = subprocess.run(["node", "-"], input=MIC_BUTTON_TEST, cwd=Path(__file__).parent,
+                             capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 class UpdateTest(unittest.TestCase):
