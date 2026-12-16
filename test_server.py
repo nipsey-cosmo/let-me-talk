@@ -78,8 +78,8 @@ class ProtocolTest(FakeKeyboard):
     def test_speech_is_typed_and_becomes_the_draft(self):
         self.heard = ["hello world", "again"]
         with self.phone() as ws:
-            self.assertEqual(self.hello, {"type": "draft", "draft": ""})
-            self.assertEqual(self.say(ws), {"type": "draft", "draft": "hello world ", "note": None})
+            self.assertEqual(self.hello, {"type": "draft", "draft": "", "undo": False})
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "hello world ", "undo": True, "note": None})
             self.assertEqual(self.say(ws)["draft"], "hello world again ")
         self.assertEqual(self.keys, ["hello world ", "again "])
 
@@ -103,7 +103,7 @@ class ProtocolTest(FakeKeyboard):
         self.heard = [""]
         with self.phone() as ws:
             self.assertEqual(self.say(ws, SECOND[:3200])["note"], "Nothing heard")
-            self.assertEqual(self.say(ws), {"type": "draft", "draft": "", "note": "Nothing heard"})
+            self.assertEqual(self.say(ws), {"type": "draft", "draft": "", "undo": False, "note": "Nothing heard"})
         self.assertEqual(self.keys, [])
 
     # --- Enter, Clear, edit ---
@@ -215,10 +215,19 @@ class ProtocolTest(FakeKeyboard):
 
     # --- failures and the trust boundary ---
 
+    def test_phone_is_told_when_undo_has_a_step(self):
+        with self.phone() as ws:
+            self.assertTrue(self.say(ws)["undo"])
+            self.assertFalse(self.ask(ws, type="undo")["undo"])
+            self.assertTrue(self.say(ws)["undo"])
+        with self.phone() as ws:
+            self.assertTrue(self.hello["undo"])  # still there after a reconnect
+            self.assertFalse(self.ask(ws, type="enter")["undo"])
+
     def test_keyboard_failure_is_reported_and_connection_survives(self):
         with patch.object(server, "type_text", side_effect=OSError("locked")):
             with self.phone() as ws:
-                self.assertEqual(self.say(ws), {"type": "error", "error": "locked", "draft": ""})
+                self.assertEqual(self.say(ws), {"type": "error", "error": "locked", "draft": "", "undo": False})
                 self.assertEqual(self.say(ws)["type"], "error")
 
     def test_foreign_origins_are_refused(self):
@@ -244,6 +253,7 @@ class ProtocolTest(FakeKeyboard):
 
     def test_page_is_served(self):
         self.assertIn("Tap or hold to talk", self.client.get("/").text)
+        self.assertEqual(self.client.get("/fonts/hanken-grotesk-latin.woff2").content[:4], b"wOF2")
 
 
 # Runs the page's own script with a fake page, clock and PC connection.
@@ -254,14 +264,15 @@ const src = require('node:fs').readFileSync('index.html', 'utf8').match(/<script
 function page() {
   let now = 1000, cap;
   const sent = [], els = {};
-  const el = () => ({ on: {}, dataset: {}, value: '', blur() {}, setPointerCapture() {},
+  const el = () => ({ on: {}, dataset: {}, value: '', style: { setProperty() {} }, blur() {}, setPointerCapture() {},
     addEventListener(type, fn) { this.on[type] = fn; } });
   const win = el();
   const doc = { ...el(), body: el(), getElementById: (id) => (els[id] ??= el()) };
   class WS { constructor() { this.readyState = 1; } send(m) { sent.push(JSON.parse(m).type); } }
-  const timer = (fn, ms) => { if (ms > 1000) cap = fn; else fn(); };   // the tail runs at once
+  const timer = (fn, ms) => { if (ms > 1000) return cap = fn; fn(); };   // the tail runs at once
   const fakes = { document: doc, window: win, navigator: {}, WebSocket: WS, location: {}, performance: { now: () => now },
-    localStorage: { getItem() {}, setItem() {} }, setTimeout: timer, clearTimeout() { cap = null; } };
+    localStorage: { getItem() {}, setItem() {} }, setTimeout: timer, clearTimeout(t) { if (t === cap) cap = null; },
+    matchMedia: () => ({ matches: false }) };
   const reply = new Function(...Object.keys(fakes), src +
     ";ctx = { resume() {}, sampleRate: 16000 }; ws.onopen(); return () => ws.onmessage({ data: '{\"draft\":\"\"}' });")(...Object.values(fakes));
   const fire = (type) => els.mic.on[type]({ preventDefault() {}, pointerId: 1, key: ' ' });

@@ -147,7 +147,7 @@ def foreground() -> int:
 draft = ""
 draft_window = None
 last = ""  # the last thing heard, kept after Enter or a focus change so Resend can type it again
-history = []  # earlier drafts, newest last, for Back. Emptied with the draft on Enter or a focus change.
+history = []  # earlier drafts, newest last, for Undo. Emptied with the draft on Enter or a focus change.
 UNDO_STEPS = 3
 
 
@@ -187,8 +187,8 @@ def add_to_draft(text: str, enter: bool):
         draft = ""
         history.clear()  # submitted text cannot be taken back
     else:
-        save_step()
         type_text(text + " ")  # the space lets the next utterance continue the line
+        save_step()  # after typing: if that fails, there is nothing to undo
         draft += text + " "
     draft_window = foreground()
 
@@ -272,16 +272,16 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=1008)
         return
     await ws.accept()
-    await ws.send_json({"type": "draft", "draft": draft})
+    await ws.send_json({"type": "draft", "draft": draft, "undo": bool(history)})
 
     async def run(action, *args):
         """Run a keyboard action off the event loop, then tell the phone the new draft."""
         try:
             note = await asyncio.to_thread(action, *args)
-            await ws.send_json({"type": "draft", "draft": draft, "note": note})
+            await ws.send_json({"type": "draft", "draft": draft, "undo": bool(history), "note": note})
         except Exception as e:  # report to the phone; do not drop the connection
             print(f"error: {e!r}")
-            await ws.send_json({"type": "error", "error": str(e), "draft": draft})
+            await ws.send_json({"type": "error", "error": str(e), "draft": draft, "undo": bool(history)})
 
     # ponytail: one buffer per connection and no transcription queue. Fine for one phone.
     buf, rate, recording = bytearray(), RATE, False
@@ -333,6 +333,10 @@ async def index(request):
     return FileResponse(HERE / "index.html", headers={"Cache-Control": "no-cache"})
 
 
+async def font(request):
+    return FileResponse(HERE / "fonts" / "hanken-grotesk-latin.woff2", headers={"Cache-Control": "max-age=31536000"})
+
+
 @asynccontextmanager
 async def lifespan(app):
     await asyncio.to_thread(load_model)
@@ -340,7 +344,7 @@ async def lifespan(app):
     yield
 
 
-app = Starlette(routes=[Route("/", index), WebSocketRoute("/ws", ws_endpoint)], lifespan=lifespan)
+app = Starlette(routes=[Route("/", index), Route("/fonts/hanken-grotesk-latin.woff2", font), WebSocketRoute("/ws", ws_endpoint)], lifespan=lifespan)
 
 # --- running it: restart loop, updates, autostart ----------------------------
 

@@ -10,114 +10,112 @@
 <title>let-me-talk</title>
 <meta name="apple-mobile-web-app-title" content="let-me-talk">
 <style>
-  /* One screen, one button. True black: the page stays lit for hours on an OLED phone. */
+  /* Words on top, mic in the thumb zone, send keys at the bottom. Colour appears only while live.
+     True black: the page stays lit for hours on an OLED phone. */
+  @font-face {   /* served from the PC: the page asks no other site for anything */
+    font-family: "Hanken Grotesk"; font-weight: 500 600; font-display: swap;
+    src: url(/fonts/hanken-grotesk-latin.woff2) format("woff2");
+  }
   :root {
     --bg: #000;
-    --surface: #15171c;
-    --edge: #2a2e37;
-    --text: #f2f3f5;
-    --muted: #8b90a0;
-    --live: #e5484d;
-    --busy: #f0b429;
+    --surface: #18191c;
+    --text: #f5f6f7;
+    --muted: #8e929b;
+    --live: #ff5038;
+    --font: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --out: cubic-bezier(.23, 1, .32, 1);
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
+  html { background: var(--bg); }
   body {
-    display: flex; flex-direction: column; align-items: center;
-    padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
-    background: var(--bg); color: var(--text);
-    font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    touch-action: manipulation; overscroll-behavior: none;
+    display: flex; flex-direction: column; width: 100%; max-width: 480px; height: 100vh; height: 100dvh; min-height: 620px; margin: 0 auto;
+    padding: max(20px, env(safe-area-inset-top)) 24px max(22px, env(safe-area-inset-bottom));
+    background: var(--bg); color: var(--text); font: 500 17px/1.4 var(--font);
+    touch-action: manipulation; overscroll-behavior: none; user-select: none; -webkit-user-select: none;
   }
-  main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; width: 100%; min-height: 0; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  button:disabled { opacity: .35; cursor: default; }
 
+  .top { display: flex; align-items: center; justify-content: space-between; min-height: 48px; }
+  .link { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 15px; }
+  .link i { width: 7px; height: 7px; border-radius: 50%; background: #4fcf8b; }
+  [data-state="offline"] .link i { background: var(--live); }
+  .quiet { flex: none; min-height: 48px; padding: 0 12px; margin: 0 -12px; border-radius: 12px; background: none; font-weight: 600; font-size: 16px; transition: opacity 150ms, background-color 150ms; }
+  .quiet:active:not(:disabled) { background: var(--surface); }
+
+  .words { flex: 1; min-height: 0; padding: 20px 0 12px; display: flex; flex-direction: column; align-items: flex-start; }
+  #draft {   /* fit() sets the height; on a short screen it shrinks and scrolls instead of reaching the mic */
+    display: block; flex: 0 1 auto; width: 100%; min-height: 36px; max-height: 216px; padding: 0; border: 0; border-radius: 0; outline: 0; resize: none;
+    overflow-y: auto; scrollbar-width: none;
+    background: none; color: var(--text); caret-color: var(--live); font: 500 27px/36px var(--font); letter-spacing: -.012em;
+    user-select: text; -webkit-user-select: text;
+  }
+  #draft::placeholder { color: #6f737c; opacity: 1; }
+  #clear { margin-top: 6px; color: var(--muted); }
+  #clear[hidden] { display: none; }
+
+  .talk { isolation: isolate; display: flex; flex-direction: column; align-items: center; gap: 22px; padding-bottom: 32px; }
   #mic {
-    position: relative; width: min(54vmin, 280px); aspect-ratio: 1; flex: none;
-    display: grid; place-items: center;
-    border: 2px solid var(--edge); border-radius: 50%;
-    background: var(--surface); color: var(--text);
-    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-    -webkit-tap-highlight-color: transparent;
-    transition: transform 120ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
+    position: relative; width: 168px; height: 168px; padding: 0; border-radius: 50%; display: grid; place-items: center;
+    background: var(--surface); touch-action: none; -webkit-touch-callout: none;
+    transition: transform 160ms var(--out), background-color 160ms ease-out, opacity 160ms;
   }
-  #mic svg { width: 38%; height: 38%; pointer-events: none; }
-  #mic:focus-visible { outline: 3px solid var(--text); outline-offset: 6px; }
-  #mic::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none; }
+  #mic svg { position: relative; width: 52px; height: 52px; pointer-events: none; }
+  #mic::before {   /* grows with the voice level */
+    content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; background: var(--live); opacity: 0; pointer-events: none;
+    transform: scale(var(--level, 1)); transition: transform 130ms ease-out, opacity 200ms;
+  }
+  #mic::after {   /* the ring that turns while the PC works */
+    content: ""; position: absolute; inset: -8px; padding: 3px; border-radius: 50%; opacity: 0; pointer-events: none;
+    background: conic-gradient(transparent 25%, var(--text));
+    -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+  [data-state="recording"] #mic { background: var(--live); transform: scale(.96); }
+  [data-state="recording"] #mic::before { opacity: .28; }
+  [data-state="busy"] #mic::after { opacity: 1; animation: spin 800ms linear infinite; }
+  [data-state="offline"] #mic { opacity: .4; }
+  #status { margin: 0; color: var(--muted); text-align: center; }
+  [data-state="recording"] #status { color: var(--text); }
 
-  [data-state="recording"] #mic { background: var(--live); border-color: var(--live); transform: scale(0.96); }
-  [data-state="recording"] #mic::after { animation: pulse 1.4s ease-out infinite; }
-  [data-state="busy"] #mic { border-color: transparent; }
-  [data-state="busy"] #mic::after {
-    border: 3px solid transparent; border-top-color: var(--busy); animation: spin 0.8s linear infinite;
-  }
-  [data-state="offline"] #mic { opacity: 0.35; }
-  @keyframes pulse { from { box-shadow: 0 0 0 0 rgb(229 72 77 / 0.55); } to { box-shadow: 0 0 0 34px rgb(229 72 77 / 0); } }
+  .send { display: grid; grid-template-columns: 1fr 108px; gap: 10px; }
+  .send button { height: 76px; border-radius: 24px; font-weight: 600; transition: transform 160ms var(--out), opacity 150ms; }
+  .send button:active:not(:disabled) { transform: scale(.97); }
+  #send-enter { background: var(--text); color: #000; font-size: 22px; letter-spacing: -.01em; }
+  #resend { background: var(--surface); }
+
+  .auto { display: flex; align-items: center; justify-content: space-between; min-height: 48px; margin-top: 12px; color: var(--muted); font-size: 16px; cursor: pointer; }
+  #enter { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 50px; height: 30px; margin: 0; border-radius: 15px; background: #34363c; cursor: pointer; transition: background-color 180ms; }
+  #enter::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform 200ms var(--out), background-color 180ms; }
+  #enter:checked { background: var(--text); }
+  #enter:checked::after { transform: translateX(20px); background: #000; }
+
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) {
-    #mic, .actions button { transition: none; }
-    [data-state="recording"] #mic::after { animation: none; box-shadow: 0 0 0 10px rgb(229 72 77 / 0.35); }
-    [data-state="busy"] #mic::after { animation: none; border-color: var(--busy); }
-  }
-
-  #status { margin: 0; font-size: 20px; font-weight: 600; text-align: center; }
-  [data-state="recording"] #status { color: var(--live); }
-  [data-state="busy"] #status { color: var(--busy); }
-  [data-state="offline"] #status { color: var(--muted); }
-  #draft {
-    width: 100%; max-width: 34em; margin: 0; padding: 10px 12px; resize: none;
-    border: 1px solid transparent; border-radius: 12px; background: transparent;
-    color: var(--muted); font: inherit; text-align: center;
-  }
-  #draft::placeholder { color: var(--muted); opacity: 0.6; }
-  #draft:focus { outline: none; border-color: var(--muted); background: var(--surface); color: var(--text); text-align: left; }
-
-  .actions { display: flex; gap: 12px; width: 100%; max-width: 34em; }
-  .actions button {
-    flex: 1; min-height: 52px; border: 1px solid var(--edge); border-radius: 14px;
-    background: var(--surface); color: var(--text); font: inherit; font-weight: 600;
-    -webkit-tap-highlight-color: transparent;
-    transition: transform 120ms ease-out, opacity 150ms ease-out;
-  }
-  .actions button:active { transform: scale(0.97); }
-  .actions button:disabled { opacity: 0.35; }
-  .actions button:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
-  #send-enter { background: var(--text); border-color: var(--text); color: var(--bg); }
-  #undo, #resend { flex: none; width: 52px; display: grid; place-items: center; padding: 0; }
-  #undo svg, #resend svg { width: 22px; height: 22px; }
-
-  label { display: flex; align-items: center; gap: 12px; padding: 12px 4px; color: var(--muted); }
-  #enter { width: 24px; height: 24px; margin: 0; accent-color: var(--text); }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body data-state="offline">
-<main>
+<div class="top">
+  <span class="link"><i></i><span id="link">Connecting</span></span>
+  <button class="quiet" id="undo" type="button" disabled>Undo</button>
+</div>
+<div class="words">
+  <textarea id="draft" rows="1" aria-label="Text typed on the PC" placeholder="Your words appear here" enterkeyhint="done" spellcheck="false"></textarea>
+  <button class="quiet" id="clear" type="button" disabled hidden>Clear</button>
+</div>
+<div class="talk">
   <button id="mic" type="button" aria-label="Tap or hold to talk">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="9" y="2.5" width="6" height="12" rx="3"></rect>
-      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4M8.5 21.5h7"></path>
-    </svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></svg>
   </button>
   <p id="status" role="status">Connecting to the PC</p>
-  <textarea id="draft" rows="3" aria-label="Text typed on the PC" placeholder="Your words appear here. Tap them to edit." enterkeyhint="done" spellcheck="false"></textarea>
-  <div class="actions">
-    <button id="clear" type="button" disabled>Clear</button>
-    <button id="undo" type="button" aria-label="Back: undo the last change" title="Back" disabled>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M9 14 4 9l5-5"></path>
-        <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path>
-      </svg>
-    </button>
-    <button id="resend" type="button" aria-label="Type the last text again" title="Resend" disabled>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M20 4v6h-6"></path>
-        <path d="M20 10A8 8 0 1 0 18 17.5"></path>
-      </svg>
-    </button>
-    <button id="send-enter" type="button" disabled>Enter</button>
-  </div>
-</main>
-<label for="enter"><input type="checkbox" id="enter"> Press Enter after the text</label>
+</div>
+<div class="send">
+  <button id="send-enter" type="button" disabled>Enter</button>
+  <button id="resend" type="button" disabled>Resend</button>
+</div>
+<label class="auto" for="enter">Press Enter after the text <input type="checkbox" id="enter"></label>
 
 <script>
 const TAIL_MS = 250;      // keep recording briefly after release: people let go before the last word ends
@@ -130,10 +128,11 @@ const LABELS = {
   idle: 'Tap or hold to talk',
   recording: 'Listening',
   busy: 'Transcribing',
-  offline: 'No connection to the PC',
+  offline: 'Reconnecting to the PC',
 };
 const mic = document.getElementById('mic');
 const statusEl = document.getElementById('status');
+const linkEl = document.getElementById('link');
 const draftEl = document.getElementById('draft');
 const clearBtn = document.getElementById('clear');
 const enterBtn = document.getElementById('send-enter');
@@ -145,14 +144,36 @@ let ws, ctx, state, sending = false, lastChunk = null, lastChunkAt = 0;
 let pressAt = 0;      // when the press that started this recording landed; 0 once it ended
 let capTimer;
 let sentDraft = '';   // the draft as the PC last reported it
+let canUndo = false;  // the PC has an earlier draft to go back to
+let doneNote = '', noteTimer;   // what to say when the PC confirms the last button
 
 function setState(s, message) {
   state = s;
   document.body.dataset.state = s;
-  statusEl.textContent = message || LABELS[s];
+  linkEl.textContent = s === 'offline' ? 'No connection' : 'Connected';
+  say(message || LABELS[s]);
+  setLevel(0);
   // Off while recording or transcribing: an early Enter would arrive before the text.
-  clearBtn.disabled = enterBtn.disabled = resendBtn.disabled = undoBtn.disabled = !(s === 'idle' || s === 'setup');
+  clearBtn.disabled = enterBtn.disabled = resendBtn.disabled = !(s === 'idle' || s === 'setup');
+  undoBtn.disabled = clearBtn.disabled || !canUndo;
 }
+// With `ms`, the line goes back to the normal label after that time.
+function say(text, ms) {
+  clearTimeout(noteTimer);
+  statusEl.textContent = text;
+  if (ms) noteTimer = setTimeout(() => { statusEl.textContent = LABELS[state]; }, ms);
+}
+// The halo behind the mic: 0 is silence, 1 is a loud voice.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+function setLevel(v) {
+  mic.style.setProperty('--level', state !== 'recording' ? 1 : calm.matches ? 1.2 : 1.08 + v * .3);
+}
+function fit() {
+  draftEl.style.height = 'auto';
+  draftEl.style.height = draftEl.scrollHeight + 'px';
+  clearBtn.hidden = !draftEl.value;
+}
+function showDraft(text) { draftEl.value = text; fit(); draftEl.scrollTop = draftEl.scrollHeight; }
 const send = (msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 const ready = () => (ctx ? 'idle' : 'setup');
 
@@ -160,15 +181,19 @@ const ready = () => (ctx ? 'idle' : 'setup');
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => setState(ready());
+  ws.onopen = () => { doneNote = ''; setState(ready()); };
   ws.onclose = () => { sending = false; setState('offline'); setTimeout(connect, 1000); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     sentDraft = m.draft;
-    if (document.activeElement !== draftEl) draftEl.value = m.draft;
-    const note = m.type === 'error' ? 'PC error: ' + m.error : m.note;
-    if (state === 'busy') setState(ready(), note);
-    else if (note) statusEl.textContent = note;
+    canUndo = m.undo;
+    if (document.activeElement !== draftEl) showDraft(m.draft);
+    if (state === 'busy') setState(ready());
+    undoBtn.disabled = clearBtn.disabled || !canUndo;
+    if (m.type === 'error') say('PC error: ' + m.error);   // stays until the next press
+    else if (m.note) say(m.note, 4000);
+    else if (doneNote) say(doneNote, 1600);
+    doneNote = '';
   };
 }
 
@@ -201,8 +226,12 @@ async function enableMic() {
   await c.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
   const node = new AudioWorkletNode(c, 'pcm');
   node.port.onmessage = (e) => {
-    if (sending && ws.readyState === 1) ws.send(e.data);
-    else { lastChunk = e.data; lastChunkAt = performance.now(); }
+    if (sending && ws.readyState === 1) {
+      ws.send(e.data);
+      const pcm = new Int16Array(e.data);
+      const rms = Math.sqrt(pcm.reduce((sum, x) => sum + x * x, 0) / pcm.length) / 32768;
+      setLevel(Math.min(1, rms * 6));   // normal speech is about 0.05 to 0.15 rms
+    } else { lastChunk = e.data; lastChunkAt = performance.now(); }
   };
   // A silent path to the output keeps every browser pulling audio through the worklet.
   const silent = c.createGain();
@@ -256,6 +285,7 @@ function stop() {
   clearTimeout(capTimer);
   setState('busy');
   const enter = enterBox.checked;
+  doneNote = enter ? 'Typed and sent' : '';
   setTimeout(() => {
     sending = false;
     if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop', enter }));
@@ -276,14 +306,20 @@ mic.addEventListener('keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') {
 window.addEventListener('blur', stop);   // never leave the mic recording behind another app
 
 // --- the draft: tap to edit; the PC retypes only the part that changed ---
+draftEl.addEventListener('input', fit);
+// A rotation or the real font wraps the text differently. During an edit, leave the scroll position alone.
+const refit = () => { if (document.activeElement !== draftEl) showDraft(draftEl.value); };
+window.addEventListener('resize', refit);
+document.fonts?.ready.then(refit);
 draftEl.addEventListener('blur', () => { if (draftEl.value !== sentDraft) send({ type: 'edit', text: draftEl.value }); });
 draftEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); draftEl.blur(); } });
+const act = (msg, done) => { send(msg); doneNote = done; };
 // iOS does not move focus to a tapped button, so the handlers blur the draft themselves.
-clearBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); send({ type: 'clear' }); });
-enterBtn.addEventListener('click', () => { draftEl.blur(); send({ type: 'enter' }); });
-undoBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); send({ type: 'undo' }); });
+clearBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); act({ type: 'clear' }, 'Cleared'); });
+enterBtn.addEventListener('click', () => { draftEl.blur(); act({ type: 'enter' }, 'Enter pressed'); });
+undoBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blur(); act({ type: 'undo' }, 'Undone'); });
 // For text that went to a window with no text box: click the right place on the PC, then tap this.
-resendBtn.addEventListener('click', () => { draftEl.blur(); send({ type: 'resend', enter: enterBox.checked }); });
+resendBtn.addEventListener('click', () => { draftEl.blur(); act({ type: 'resend', enter: enterBox.checked }, enterBox.checked ? 'Typed and sent' : 'Typed again'); });
 
 // --- keep the screen on while this page is visible ---
 async function keepAwake() {

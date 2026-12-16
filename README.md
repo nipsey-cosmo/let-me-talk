@@ -35,9 +35,9 @@ Then open `https://<your-pc>.<your-tailnet>.ts.net` on the phone. Tap once to tu
 - Hold the mic button, talk, let go. Or tap it, talk, tap it again. The text appears on the PC and on the phone.
 - A recording stops by itself after 5 minutes, or when you leave the page. What you said until then is typed.
 - **Enter** presses Enter on the PC.
-- **Clear** deletes what you dictated since the last Enter.
-- **Back** (the hooked arrow) undoes the last utterance, Clear or edit, up to 3 steps. Enter or a focus change on the PC ends the steps.
-- **Resend** (the arrow) types the last thing you said again. If it went to a window with no text box, click the right place on the PC, then tap it.
+- **Clear** (under the text) deletes what you dictated since the last Enter.
+- **Undo** (top right) undoes the last utterance, Clear or edit, up to 3 steps. Enter or a focus change on the PC ends the steps.
+- **Resend** types the last thing you said again. If it went to a window with no text box, click the right place on the PC, then tap it.
 - Tap the text to edit it. The PC retypes only the part you changed.
 - "Press Enter after the text" sends each prompt as soon as you let go or tap to stop.
 - The screen stays on while the page is open.
