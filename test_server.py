@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 from contextlib import contextmanager
@@ -250,6 +251,64 @@ class ProtocolTest(FakeKeyboard):
                 with self.assertRaises(WebSocketDisconnect):
                     ws.receive_json()
         self.assertEqual(self.keys, [])
+
+    # --- images ---
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+
+    @contextmanager
+    def uploads(self, name="uploads"):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "UPLOADS", Path(tmp, name)):
+            yield server.UPLOADS
+
+    def send_image(self, data=PNG, headers=OK):
+        return self.client.post("/image", content=data, headers=headers)
+
+    def test_image_is_saved_and_its_path_joins_the_draft(self):
+        with self.uploads() as folder, self.phone() as ws:
+            reply = self.send_image().json()
+            saved, = folder.iterdir()
+            self.assertEqual((saved.suffix, saved.read_bytes()), (".png", self.PNG))
+            self.assertEqual(reply, {"type": "draft", "draft": f"{saved} ", "undo": True, "note": "Image added"})
+            self.assertEqual(self.say(ws)["draft"], f"{saved} hello world ")
+            self.ask(ws, type="undo")
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "")
+        self.assertEqual(self.keys, [f"{saved} ", "hello world ", (BACK, 12), (BACK, len(str(saved)) + 1)])
+
+    def test_image_path_with_a_space_is_quoted(self):
+        with self.uploads("my uploads") as folder:
+            draft = self.send_image(b"\xff\xd8\xff" + b"pixels").json()["draft"]
+            saved, = folder.iterdir()
+        self.assertEqual((saved.suffix, draft), (".jpg", f'"{saved}" '))
+
+    def test_resend_types_an_image_path_again_without_enter(self):
+        with self.uploads(), self.phone() as ws:
+            draft = self.send_image().json()["draft"]
+            self.window = 2
+            self.assertEqual(self.ask(ws, type="resend", enter=True)["draft"], draft)
+        self.assertEqual(self.keys, [draft, draft])
+
+    def test_bad_images_are_not_saved(self):
+        with self.uploads() as folder, patch.object(server, "MAX_IMAGE", 100):
+            for bad in (b"", b"MZ program", b"<svg onload=x>", self.PNG + b"x" * 100):
+                self.assertEqual(self.send_image(bad).json()["type"], "error")
+            for headers in ({"origin": "https://evil.example"}, {}):
+                with patch.object(server, "tailscale_origin", lambda: "https://pc.tail1234.ts.net"):
+                    self.assertEqual(self.send_image(headers=headers).status_code, 403)
+            self.assertFalse(folder.exists())
+        self.assertEqual(self.keys, [])
+
+    def test_old_images_are_deleted(self):
+        with self.uploads() as folder:
+            folder.mkdir()
+            for name, days in (("old.png", server.UPLOAD_DAYS + 1), ("recent.png", server.UPLOAD_DAYS - 1)):
+                (folder / name).touch()
+                os.utime(folder / name, (time.time() - days * 86400,) * 2)
+            self.send_image()
+            names = {f.name for f in folder.iterdir()}
+        self.assertNotIn("old.png", names)
+        self.assertIn("recent.png", names)
+        self.assertEqual(len(names), 2)
 
     def test_page_is_served(self):
         self.assertIn("Tap or hold to talk", self.client.get("/").text)
