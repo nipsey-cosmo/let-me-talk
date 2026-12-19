@@ -2,6 +2,7 @@
 
 The phone page streams 16 kHz PCM over a WebSocket while the mic button is held.
 On release the audio is transcribed on the GPU and typed into the focused window.
+An image from the phone is saved in uploads/ and its path is typed the same way.
 
 Run:  .venv\\Scripts\\python server.py             restarts the server if it exits
       .venv\\Scripts\\python server.py --once      one run, no restart
@@ -18,11 +19,12 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from ctypes import wintypes
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 from starlette.applications import Starlette
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
@@ -35,6 +37,9 @@ LANGUAGE = "en"  # fixed language skips detection: faster, and no wrong guesses 
 MAX_SECONDS = 300  # cap on one recording; same as MAX_MS in index.html
 MIN_SECONDS = 0.3  # shorter than this has no word in it
 MAX_EDIT = 5000  # characters in one edit from the phone
+MAX_IMAGE = 15_000_000  # bytes in one image from the phone
+UPLOADS = HERE / "uploads"
+UPLOAD_DAYS = 7  # older images are deleted when a new one arrives
 ENTER_DELAY = 0.15  # terminals read a fast burst as a paste; Enter inside it becomes a newline, not submit
 UPDATE_CHECK = 300  # seconds between looks at the git remote, with --auto-update
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW}  # without it, each helper command flashes a console
@@ -170,6 +175,9 @@ def resend(enter: bool):
     """Type the last transcription again, e.g. after it went to a window with no text box."""
     if not last:
         return "Nothing to resend"
+    if last.strip('"').startswith(str(UPLOADS)):
+        add_to_draft(last, False)  # an image never presses Enter: the words about it come next
+        return "Image added"
     add_to_draft(last, enter)
 
 
@@ -267,6 +275,55 @@ def handle(pcm: bytes, rate: int, enter: bool):
     add_to_draft(text, enter)
 
 
+def add_image(data: bytes):
+    """Save an image and type its path: terminals take text, and coding agents open an image from its path."""
+    # The bytes decide the type, not the name or the header that the sender chose.
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        suffix = ".png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        suffix = ".jpg"
+    else:
+        raise ValueError("Only PNG and JPEG images work")
+    UPLOADS.mkdir(exist_ok=True)
+    for old in UPLOADS.iterdir():
+        try:
+            if old.stat().st_mtime < time.time() - UPLOAD_DAYS * 86400:
+                old.unlink()
+        except OSError:
+            pass  # open in another program: the next image tries again
+    path = UPLOADS / f"{datetime.now():%Y%m%d-%H%M%S-%f}{suffix}"
+    path.write_bytes(data)
+    global last
+    last = f'"{path}"' if " " in str(path) else str(path)  # before typing, as in handle()
+    add_to_draft(last, False)
+    return "Image added"
+
+
+async def perform(action, *args) -> dict:
+    """Run a keyboard action off the event loop. Returns the message that tells the phone the new draft."""
+    try:
+        result = {"type": "draft", "note": await asyncio.to_thread(action, *args)}
+    except Exception as e:  # report to the phone; do not drop the connection
+        print(f"error: {e!r}")
+        result = {"type": "error", "error": str(e)}
+    return {**result, "draft": draft, "undo": bool(history)}
+
+
+async def image(request):
+    """One image as the raw request body. A POST, not the WebSocket: a slow upload there blocks the keep-alive."""
+    if not origin_allowed(request.headers.get("origin")):
+        return Response(status_code=403)
+    data, size = bytearray(), 0
+    async for chunk in request.stream():  # read to the end even when too big, or the phone never sees the reply
+        size += len(chunk)
+        if size <= MAX_IMAGE:
+            data += chunk
+    if size > MAX_IMAGE:
+        return JSONResponse({"type": "error", "error": f"The image is over {MAX_IMAGE // 1_000_000} MB",
+                             "draft": draft, "undo": bool(history)})
+    return JSONResponse(await perform(add_image, bytes(data)))
+
+
 async def ws_endpoint(ws: WebSocket):
     if not origin_allowed(ws.headers.get("origin")):
         await ws.close(code=1008)
@@ -275,13 +332,7 @@ async def ws_endpoint(ws: WebSocket):
     await ws.send_json({"type": "draft", "draft": draft, "undo": bool(history)})
 
     async def run(action, *args):
-        """Run a keyboard action off the event loop, then tell the phone the new draft."""
-        try:
-            note = await asyncio.to_thread(action, *args)
-            await ws.send_json({"type": "draft", "draft": draft, "undo": bool(history), "note": note})
-        except Exception as e:  # report to the phone; do not drop the connection
-            print(f"error: {e!r}")
-            await ws.send_json({"type": "error", "error": str(e), "draft": draft, "undo": bool(history)})
+        await ws.send_json(await perform(action, *args))
 
     # ponytail: one buffer per connection and no transcription queue. Fine for one phone.
     buf, rate, recording = bytearray(), RATE, False
@@ -344,7 +395,12 @@ async def lifespan(app):
     yield
 
 
-app = Starlette(routes=[Route("/", index), Route("/fonts/hanken-grotesk-latin.woff2", font), WebSocketRoute("/ws", ws_endpoint)], lifespan=lifespan)
+app = Starlette(routes=[
+    Route("/", index),
+    Route("/fonts/hanken-grotesk-latin.woff2", font),
+    Route("/image", image, methods=["POST"]),
+    WebSocketRoute("/ws", ws_endpoint),
+], lifespan=lifespan)
 
 # --- running it: restart loop, updates, autostart ----------------------------
 

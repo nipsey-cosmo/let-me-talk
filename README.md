@@ -38,6 +38,7 @@ Then open `https://<your-pc>.<your-tailnet>.ts.net` on the phone. Tap once to tu
 - **Clear** (under the text) deletes what you dictated since the last Enter.
 - **Undo** (top right) undoes the last utterance, Clear or edit, up to 3 steps. Enter or a focus change on the PC ends the steps.
 - **Resend** types the last thing you said again. If it went to a window with no text box, click the right place on the PC, then tap it.
+- The picture button sends a screenshot or photo. The PC saves it in `uploads` and types its path, so you can talk about it next. It never presses Enter by itself. Coding agents such as Claude Code open the image from the path. If Claude Code asks for permission each time, add the `uploads` folder to `permissions.additionalDirectories` in its settings.
 - Tap the text to edit it. The PC retypes only the part you changed.
 - "Press Enter after the text" sends each prompt as soon as you let go or tap to stop.
 - The screen stays on while the page is open.
@@ -68,11 +69,12 @@ The first line stops it until the next logon. The second line drops it from your
 ## Security
 
 - The server listens on localhost only. `tailscale serve` is the only way in, so only devices on your tailnet can reach it. Do not use `tailscale funnel`.
-- It accepts WebSocket connections from its own page only, so no other website can type into your PC.
+- It accepts WebSocket connections and images from its own page only, so no other website can type into your PC.
 - Every device on your tailnet can open the page and type. Only share your tailnet with people you trust.
 
 ## Limits
 
+- Images must be PNG or JPEG, up to 15 MB. Images older than 7 days are deleted when a new one arrives.
 - Text goes to whichever window has focus on the PC.
 - Clear and edit use Backspace, so they only work while that window still has focus.
 - Nothing is typed while the PC is locked, or into windows that run as administrator.
