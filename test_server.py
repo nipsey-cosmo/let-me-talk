@@ -35,12 +35,15 @@ class FakeKeyboard(unittest.TestCase):
             # Like the real ones, they send nothing for empty text or zero presses.
             "type_text": lambda text: text and self.keys.append(text),
             "press_key": lambda vk, times=1: times > 0 and self.keys.append((vk, times)),
+            "paste": lambda text: self.keys.append(("paste", text)),
             "foreground": lambda: self.window,
             "ENTER_DELAY": 0,
+            "IMAGE_DELAY": 0,
             "draft": "",
             "draft_window": None,
             "last": "",
             "history": [],
+            "images": [],
         }
         for name, fake in fakes.items():
             p = patch.object(server, name, fake)
@@ -269,24 +272,60 @@ class ProtocolTest(FakeKeyboard):
             reply = self.send_image().json()
             saved, = folder.iterdir()
             self.assertEqual((saved.suffix, saved.read_bytes()), (".png", self.PNG))
-            self.assertEqual(reply, {"type": "draft", "draft": f"{saved} ", "undo": True, "note": "Image added"})
-            self.assertEqual(self.say(ws)["draft"], f"{saved} hello world ")
+            self.assertEqual(reply, {"type": "draft", "draft": "[Image 1]", "undo": True, "note": "Image added"})
+            self.assertEqual(self.say(ws)["draft"], "[Image 1] hello world ")
             self.ask(ws, type="undo")
             self.assertEqual(self.ask(ws, type="undo")["draft"], "")
-        self.assertEqual(self.keys, [f"{saved} ", "hello world ", (BACK, 12), (BACK, len(str(saved)) + 1)])
+        # Nothing is typed right after the image. One Backspace deletes it.
+        self.assertEqual(self.keys, [("paste", str(saved)), " hello world ", (BACK, 13), (BACK, 1)])
+
+    def test_two_images_keep_their_order_through_undo_and_edit(self):
+        with self.uploads(), self.phone() as ws:
+            self.send_image()
+            self.say(ws)
+            self.assertEqual(self.send_image().json()["draft"], "[Image 1] hello world [Image 2]")
+            one, two = [k for k in self.keys if k[0] == "paste"]
+            self.assertNotEqual(one, two)
+            self.keys.clear()
+            self.ask(ws, type="clear")
+            self.assertEqual(self.ask(ws, type="undo")["draft"], "[Image 1] hello world [Image 2]")
+            self.assertEqual(self.keys, [(BACK, 15), one, " hello world ", two])
+            self.keys.clear()
+            # The second image is kept when the words before it change. An unknown number is plain text.
+            reply = self.ask(ws, type="edit", text="[Image 1] hello [Image 2] [Image 9] \ue000")
+            self.assertEqual(reply["draft"], "[Image 1] hello [Image 2] [Image 9]  ")
+            self.assertEqual(self.keys, [(BACK, 7), two, " [Image 9]  "])
+
+    def test_focus_change_while_an_image_loads_stops_the_rest(self):
+        with self.uploads(), self.phone() as ws:
+            self.send_image()
+            self.say(ws)
+            self.ask(ws, type="clear")
+            self.keys.clear()
+            with patch.object(server, "paste", lambda path: setattr(self, "window", 2)):
+                self.assertEqual(self.ask(ws, type="undo")["type"], "error")
+        self.assertEqual(self.keys, [])
+
+    def test_images_are_numbered_from_one_after_enter(self):
+        with self.uploads(), self.phone() as ws:
+            self.send_image()
+            self.ask(ws, type="enter")
+            self.assertEqual(self.send_image().json()["draft"], "[Image 1]")
+        self.assertEqual(len({k for k in self.keys if k[0] == "paste"}), 2)  # two different files
 
     def test_image_path_with_a_space_is_quoted(self):
         with self.uploads("my uploads") as folder:
-            draft = self.send_image(b"\xff\xd8\xff" + b"pixels").json()["draft"]
+            self.send_image(b"\xff\xd8\xff" + b"pixels")
             saved, = folder.iterdir()
-        self.assertEqual((saved.suffix, draft), (".jpg", f'"{saved}" '))
+        self.assertEqual((saved.suffix, self.keys[0]), (".jpg", ("paste", f'"{saved}"')))
 
-    def test_resend_types_an_image_path_again_without_enter(self):
+    def test_resend_pastes_an_image_again_without_enter(self):
         with self.uploads(), self.phone() as ws:
-            draft = self.send_image().json()["draft"]
+            self.send_image()
             self.window = 2
-            self.assertEqual(self.ask(ws, type="resend", enter=True)["draft"], draft)
-        self.assertEqual(self.keys, [draft, draft])
+            self.assertEqual(self.ask(ws, type="resend", enter=True)["draft"], "[Image 1]")
+        self.assertEqual(self.keys[0], self.keys[1])
+        self.assertEqual(len(self.keys), 2)
 
     def test_bad_images_are_not_saved(self):
         with self.uploads() as folder, patch.object(server, "MAX_IMAGE", 100):

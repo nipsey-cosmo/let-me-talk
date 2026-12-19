@@ -2,7 +2,7 @@
 
 The phone page streams 16 kHz PCM over a WebSocket while the mic button is held.
 On release the audio is transcribed on the GPU and typed into the focused window.
-An image from the phone is saved in uploads/ and its path is typed the same way.
+An image from the phone is saved in uploads/ and its path is pasted there.
 
 Run:  .venv\\Scripts\\python server.py             restarts the server if it exits
       .venv\\Scripts\\python server.py --once      one run, no restart
@@ -13,6 +13,7 @@ import asyncio
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,8 @@ MAX_IMAGE = 15_000_000  # bytes in one image from the phone
 UPLOADS = HERE / "uploads"
 UPLOAD_DAYS = 7  # older images are deleted when a new one arrives
 ENTER_DELAY = 0.15  # terminals read a fast burst as a paste; Enter inside it becomes a newline, not submit
+PASTE_DELAY = 0.4  # the window reads the clipboard a moment after Ctrl+V; only then is the old content put back
+IMAGE_DELAY = 3  # Claude Code needs up to 2.6 s to show a big image; text typed before that lands in front of it
 UPDATE_CHECK = 300  # seconds between looks at the git remote, with --auto-update
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW}  # without it, each helper command flashes a console
 
@@ -89,7 +92,8 @@ def transcribe(audio: np.ndarray) -> str:
 # --- keyboard injection ------------------------------------------------------
 
 INPUT_KEYBOARD, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 1, 0x2, 0x4
-VK_BACK, VK_RETURN = 0x08, 0x0D
+VK_BACK, VK_RETURN, VK_CONTROL, VK_V = 0x08, 0x0D, 0x11, 0x56
+CF_UNICODETEXT, CF_DIB, CF_HDROP = 13, 8, 15  # text, a picture, copied files
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -140,6 +144,54 @@ def press_key(vk: int, times: int = 1):
         _send([_key(vk=vk, flags=up) for _ in range(times) for up in (0, KEYEVENTF_KEYUP)])
 
 
+def swap_clipboard(new: dict) -> dict:
+    """Put {format: bytes} on the clipboard. Returns the text, picture or files that were there."""
+    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    handle = ctypes.c_void_p  # the ctypes default is 32 bits, which cuts handles short
+    user32.OpenClipboard.argtypes = (handle,)
+    user32.GetClipboardData.argtypes, user32.GetClipboardData.restype = (wintypes.UINT,), handle
+    user32.SetClipboardData.argtypes, user32.SetClipboardData.restype = (wintypes.UINT, handle), handle
+    kernel32.GlobalAlloc.argtypes, kernel32.GlobalAlloc.restype = (wintypes.UINT, ctypes.c_size_t), handle
+    kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = (handle,), ctypes.c_size_t
+    kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = (handle,), handle
+    kernel32.GlobalUnlock.argtypes = (handle,)
+    for _ in range(20):  # another program can hold it for a moment
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        raise OSError("Another program is using the clipboard. Try again.")
+    try:
+        old = {}
+        # ponytail: other formats (e.g. the styling of copied rich text) are lost; add them here if that matters.
+        for fmt in (CF_UNICODETEXT, CF_DIB, CF_HDROP):
+            mem = user32.IsClipboardFormatAvailable(fmt) and user32.GetClipboardData(fmt)
+            if mem:
+                old[fmt] = ctypes.string_at(kernel32.GlobalLock(mem), kernel32.GlobalSize(mem))
+                kernel32.GlobalUnlock(mem)
+        user32.EmptyClipboard()
+        for fmt, data in new.items():
+            mem = kernel32.GlobalAlloc(0x2, len(data))  # GMEM_MOVEABLE; Windows owns it after SetClipboardData
+            ctypes.memmove(kernel32.GlobalLock(mem), data, len(data))
+            kernel32.GlobalUnlock(mem)
+            if not user32.SetClipboardData(fmt, mem):
+                raise OSError("Windows refused the clipboard text")
+        return old
+    finally:
+        user32.CloseClipboard()
+
+
+def paste(text: str):
+    """Paste text with Ctrl+V. Claude Code turns a pasted image path into [Image #1], but not a typed one."""
+    old = swap_clipboard({CF_UNICODETEXT: (text + "\0").encode("utf-16-le")})
+    try:
+        _send([_key(vk=VK_CONTROL), _key(vk=VK_V), _key(vk=VK_V, flags=KEYEVENTF_KEYUP),
+               _key(vk=VK_CONTROL, flags=KEYEVENTF_KEYUP)])
+        time.sleep(PASTE_DELAY)
+    finally:
+        swap_clipboard(old)
+
+
 def foreground() -> int:
     return ctypes.WinDLL("user32").GetForegroundWindow()
 
@@ -154,6 +206,57 @@ draft_window = None
 last = ""  # the last thing heard, kept after Enter or a focus change so Resend can type it again
 history = []  # earlier drafts, newest last, for Undo. Emptied with the draft on Enter or a focus change.
 UNDO_STEPS = 3
+
+# An image in the draft is one private-use character: MARK + its place in `images`.
+# One character, because one Backspace deletes a whole [Image #1] in Claude Code.
+# In a window that shows the path instead, that Backspace deletes too little, never too much.
+images = []  # paths of the images in the draft and its undo steps
+MARK = 0xE000
+ANY_MARK = "[\ue000-\uf8ff]"
+
+
+def phone_draft() -> dict:
+    """The draft as the phone shows it, with [Image 1] for an image."""
+    text = re.sub(ANY_MARK, lambda m: f"[Image {ord(m[0]) - MARK + 1}]", draft)
+    return {"draft": text, "undo": bool(history)}
+
+
+def from_phone(text: str) -> str:
+    """Turn an edit from the phone back into draft text."""
+    # Control characters would act as keys (Tab, Enter), so they become spaces. The phone never sends a raw mark.
+    text = re.sub(rf"[\x00-\x1f\x7f]|{ANY_MARK}", " ", text)
+    return re.sub(r"\[Image (\d{1,4})\]",
+                  lambda m: chr(MARK + int(m[1]) - 1) if 1 <= int(m[1]) <= len(images) else m[0], text)
+
+
+def type_draft(text: str):
+    window = foreground()
+    parts = [p for p in re.split(f"({ANY_MARK})", text) if p]
+    for i, part in enumerate(parts):
+        if re.fullmatch(ANY_MARK, part):
+            paste(images[ord(part) - MARK])
+            if i < len(parts) - 1:
+                time.sleep(IMAGE_DELAY)
+                if foreground() != window:
+                    raise OSError("The PC focus moved to another window, so the rest of the text was not typed")
+        else:
+            type_text(part)
+
+
+def forget():
+    """End the draft: the text on the PC stays, but can no longer be edited or undone."""
+    global draft
+    draft = ""
+    history.clear()
+    images.clear()
+
+
+def check_focus():
+    """Text in another window belongs to an earlier draft: leave it there."""
+    global draft_window
+    if draft_window != foreground():
+        forget()
+        draft_window = foreground()
 
 
 def save_step():
@@ -176,28 +279,34 @@ def resend(enter: bool):
     if not last:
         return "Nothing to resend"
     if last.strip('"').startswith(str(UPLOADS)):
-        add_to_draft(last, False)  # an image never presses Enter: the words about it come next
-        return "Image added"
+        return add_image_to_draft(last)
     add_to_draft(last, enter)
 
 
-def add_to_draft(text: str, enter: bool):
+def add_image_to_draft(path: str):
+    check_focus()
+    if path not in images:
+        images.append(path)
+    # No Enter: the words about the image come next. No space either: it would land in front of a big image
+    # (see IMAGE_DELAY), and the next utterance brings its own.
+    add_to_draft(chr(MARK + images.index(path)), False, end="")
+    return "Image added"
+
+
+def add_to_draft(text: str, enter: bool, end=" "):
     global draft, draft_window
-    if draft_window != foreground():
-        draft = ""  # the earlier text sits in another window: leave it there
-        history.clear()
+    check_focus()
     if draft and not draft[-1].isspace():
-        text = " " + text  # an edit removed the trailing space
+        text = " " + text  # after an image, or an edit that removed the trailing space
     if enter:
         type_text(text)
         time.sleep(ENTER_DELAY)
         press_key(VK_RETURN)
-        draft = ""
-        history.clear()  # submitted text cannot be taken back
+        forget()  # submitted text cannot be taken back
     else:
-        type_text(text + " ")  # the space lets the next utterance continue the line
+        type_draft(text + end)  # the space lets the next utterance continue the line
         save_step()  # after typing: if that fails, there is nothing to undo
-        draft += text + " "
+        draft += text + end
     draft_window = foreground()
 
 
@@ -207,24 +316,21 @@ def replace_draft(new: str, save=True):
     if draft and draft_window != foreground():
         if new:
             raise OSError("The PC focus moved to another window. Click back into it, then edit.")
-        draft = ""  # Clear cannot delete text in a window that lost focus, so it only forgets it
-        history.clear()
+        forget()  # Clear cannot delete text in a window that lost focus
         return "The PC focus moved, so the text there was left alone"
     if save and new != draft:
         save_step()
     keep = len(os.path.commonprefix([draft, new]))
     # ponytail: one Backspace per code point. A multi-part emoji can need more; count graphemes if that matters.
     press_key(VK_BACK, len(draft) - keep)
-    type_text(new[keep:])
+    type_draft(new[keep:])
     draft = new
     draft_window = foreground()
 
 
 def press_enter():
-    global draft
     press_key(VK_RETURN)
-    draft = ""
-    history.clear()
+    forget()
 
 
 # --- web ---------------------------------------------------------------------
@@ -276,7 +382,7 @@ def handle(pcm: bytes, rate: int, enter: bool):
 
 
 def add_image(data: bytes):
-    """Save an image and type its path: terminals take text, and coding agents open an image from its path."""
+    """Save an image and paste its path: terminals take text, and coding agents open an image from its path."""
     # The bytes decide the type, not the name or the header that the sender chose.
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         suffix = ".png"
@@ -295,8 +401,7 @@ def add_image(data: bytes):
     path.write_bytes(data)
     global last
     last = f'"{path}"' if " " in str(path) else str(path)  # before typing, as in handle()
-    add_to_draft(last, False)
-    return "Image added"
+    return add_image_to_draft(last)
 
 
 async def perform(action, *args) -> dict:
@@ -306,7 +411,7 @@ async def perform(action, *args) -> dict:
     except Exception as e:  # report to the phone; do not drop the connection
         print(f"error: {e!r}")
         result = {"type": "error", "error": str(e)}
-    return {**result, "draft": draft, "undo": bool(history)}
+    return {**result, **phone_draft()}
 
 
 async def image(request):
@@ -319,8 +424,7 @@ async def image(request):
         if size <= MAX_IMAGE:
             data += chunk
     if size > MAX_IMAGE:
-        return JSONResponse({"type": "error", "error": f"The image is over {MAX_IMAGE // 1_000_000} MB",
-                             "draft": draft, "undo": bool(history)})
+        return JSONResponse({"type": "error", "error": f"The image is over {MAX_IMAGE // 1_000_000} MB", **phone_draft()})
     return JSONResponse(await perform(add_image, bytes(data)))
 
 
@@ -329,7 +433,7 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=1008)
         return
     await ws.accept()
-    await ws.send_json({"type": "draft", "draft": draft, "undo": bool(history)})
+    await ws.send_json({"type": "draft", **phone_draft()})
 
     async def run(action, *args):
         await ws.send_json(await perform(action, *args))
@@ -376,8 +480,7 @@ async def ws_endpoint(ws: WebSocket):
             if not isinstance(text, str) or len(text) > MAX_EDIT:
                 await ws.close(code=1003)
                 return
-            # Control characters would act as keys (Tab, Enter), so they become spaces.
-            await run(replace_draft, text.translate({c: " " for c in (*range(32), 127)}))
+            await run(replace_draft, from_phone(text))
 
 
 async def index(request):
