@@ -330,7 +330,7 @@ undoBtn.addEventListener('click', () => { draftEl.value = sentDraft; draftEl.blu
 // For text that went to a window with no text box: click the right place on the PC, then tap this.
 resendBtn.addEventListener('click', () => { draftEl.blur(); act({ type: 'resend', enter: enterBox.checked }, enterBox.checked ? 'Typed and sent' : 'Typed again'); });
 
-// --- an image: the PC saves it and types its path, so you can talk about it next ---
+// --- an image: the PC saves it and pastes its path, so you can talk about it next ---
 imageBtn.addEventListener('click', () => { draftEl.blur(); picker.click(); });
 picker.addEventListener('change', async () => {
   const file = picker.files[0];
